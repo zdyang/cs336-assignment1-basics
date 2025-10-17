@@ -166,7 +166,7 @@ if __name__ == "__main__":
     # estimate_tokenizer_run_time()
     # validate_encode_multi_worker()
     # generate_tiny_story_valid_tokens()
-    generate_tiny_story_train_tokens()
+    # generate_tiny_story_train_tokens()
     # generate_owt_valid_tokens()
     # generate_owt_train_tokens()
     pass
