@@ -279,8 +279,10 @@ class TransformerLm(nn.Module):
         num_heads: int,
         d_ff: int,
         rope_theta: float,
+        device: str | None,
     ) -> None:
         super().__init__()
+        torch.set_default_device(device=device)
         self.token_embeddings = Embeding(vocab_size=vocab_size, d_model=d_model)
         self.rope = RotaryPositionalEmbedding(theta=rope_theta, d_k=d_model // num_heads, max_seq_len=context_length)
         self.layers = nn.ModuleList()

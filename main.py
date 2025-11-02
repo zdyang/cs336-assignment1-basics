@@ -1,21 +1,31 @@
+import math
 import os
 import pickle
 import random
 import tempfile
 import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, overload
 
+import torch
 from loguru import logger
+from torch import Tensor
+from torch.optim import Optimizer
 
-from cs336_basics import BpeTrainer, Tokenizer
+from cs336_basics import BpeTrainer, Exp, ExpConfig, Tokenizer
 
+PROJECT_DIR = Path.joinpath(Path(__file__)).parent
 TINY_STORY_5M_FILE = "./tests/fixtures/tinystories_sample_5M.txt"
 TINY_STORY_TRAIN_FILE = "./data/TinyStoriesV2-GPT4-train.txt"
 TINY_STORY_TRAIN_TOKEN = "./data/TinyStoriesV2-GPT4-train.bin"
+TINY_STORY_TRAIN_CKPT = Path.joinpath(PROJECT_DIR, "data", "TinyStoriesV2-GPT4-ckpt")
 TINY_STORY_VALID_FILE = "./data/TinyStoriesV2-GPT4-valid.txt"
 TINY_STORY_VALID_TOKEN = "./data/TinyStoriesV2-GPT4-valid.bin"
 TINY_STORY_BPE_MODEL = "./data/tinystory-bpe-model.pkl"
 OWT_TRAIN_FILE = "./data/owt_train.txt"
 OWT_TRAIN_TOKEN = "./data/owt_train.bin"
+OWT_TRAIN_CKPT = Path.joinpath(PROJECT_DIR, "data", "owt-ckpt")
 OWT_VALID_FILE = "./data/owt_valid.txt"
 OWT_VALID_TOKEN = "./data/owt_valid.bin"
 OWT_BPE_MODEL = "./data/owt-bpe-model.pkl"
@@ -114,7 +124,7 @@ def estimate_tokenizer_run_time():
     logger.info(
         f"file size is {filesize_in_mb:.2f} MB, duration is {duration_seconds:.2f} seconds, speed is {encode_speed_mb_per_second:.2f} MB/s"
     )
-    target_file_size_in_gb = 12
+    target_file_size_in_gb = 825
     logger.info(
         f"to encode a file of {target_file_size_in_gb} GB, it will take {target_file_size_in_gb * 1000 / encode_speed_mb_per_second / 3600:.2f} hours"
     )
@@ -158,6 +168,77 @@ def generate_owt_train_tokens():
     owt_tokenizer.encode_file_multi_worker(OWT_TRAIN_FILE, num_worker=16, target_file=OWT_TRAIN_TOKEN)
 
 
+class SimpleSGD(Optimizer):
+    def __init__(self, params: list[Tensor], lr: float = 1e-3) -> None:
+        if lr < 0:
+            raise ValueError(f"Invalid learning rate: {lr}")
+
+        defaults: dict[str, Any] = {"lr": lr}
+        super().__init__(params, defaults)
+
+    @overload
+    def step(self, closure: None = ...) -> None: ...
+
+    @overload
+    def step(self, closure: Callable[[], float]) -> float: ...
+
+    @torch.no_grad()
+    def step(self, closure: Callable[[], float] | None = None) -> float | None:
+        loss = None if closure is None else closure()
+        for group in self.param_groups:
+            lr = group["lr"]
+            for p in group["params"]:
+                if p.grad is None:
+                    continue
+
+                state = self.state[p]
+                t = state.get("t", 0)
+                grad = p.grad.data
+                p.data -= lr * math.sqrt(t + 1) * grad
+                state["t"] = t + 1
+        return loss
+
+
+def sgd_with_different_lr():
+    for lr in [1, 1e1, 1e2, 1e3]:
+        weights = torch.nn.Parameter(5 * torch.randn((10, 10)))
+        opt = SimpleSGD([weights], lr=lr)
+        loss_list = []
+        for _ in range(10):
+            opt.zero_grad()
+            loss = (weights**2).mean()
+            loss_list.append(loss.cpu().item())
+            loss.backward()
+            opt.step()
+        loss_str = ",".join([f"{x:.2f}" for x in loss_list])
+        print(f"loss for lr {lr}: [{loss_str}]")
+
+
+def train_tiny_story():
+    config = ExpConfig(
+        train_dataset_path=Path(TINY_STORY_TRAIN_TOKEN),
+        valid_dataset_path=Path(TINY_STORY_VALID_TOKEN),
+        ckpt_path=Path(TINY_STORY_TRAIN_CKPT),
+        vocab_size=10000,
+        batch_size=64,
+        context_length=256,
+        d_model=512,
+        d_ff=1344,
+        num_layers=4,
+        num_heads=16,
+        expected_trained_tokens=327_680_000,
+        device="cuda:0",
+        learning_rate=1e-3,
+        adamw_beta1=0.9,
+        adamw_beta2=0.99,
+        adamw_lambda=0.01,
+        log_interval=10,
+        ckpt_interval=500,
+    )
+    exp = Exp(config=config)
+    exp.train()
+
+
 if __name__ == "__main__":
     # train_tiny_story_bpe()
     # train_owt_bpe()
@@ -169,4 +250,6 @@ if __name__ == "__main__":
     # generate_tiny_story_train_tokens()
     # generate_owt_valid_tokens()
     # generate_owt_train_tokens()
+    # sgd_with_different_lr()
+    train_tiny_story()
     pass
